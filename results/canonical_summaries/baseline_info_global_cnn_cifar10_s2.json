@@ -1,0 +1,6 @@
+{
+  "path": "./output/phase_2-cnn-cifar10-b5122034/checkpoints/best_epoch05_acc0.9145.pth",
+  "epoch": 5,
+  "val_acc": 0.9145,
+  "time": "2025-12-01T10:46:39.383366"
+}

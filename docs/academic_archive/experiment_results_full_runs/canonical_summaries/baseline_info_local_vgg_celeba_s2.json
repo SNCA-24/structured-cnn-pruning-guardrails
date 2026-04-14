@@ -1,0 +1,6 @@
+{
+  "path": "./output/phase_2-vgg16_bn-celeba-eff98f41/checkpoints/best_epoch05_acc0.9793.pth",
+  "epoch": 5,
+  "val_acc": 0.9793124276438315,
+  "time": "2025-12-01T18:51:55.294165"
+}

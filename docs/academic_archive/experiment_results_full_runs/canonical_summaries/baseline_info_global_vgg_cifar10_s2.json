@@ -1,0 +1,6 @@
+{
+  "path": "./output/phase_2-vgg16_bn-cifar10-2db9cb9b/checkpoints/best_epoch04_acc0.9840.pth",
+  "epoch": 4,
+  "val_acc": 0.984,
+  "time": "2025-12-01T10:01:37.477062"
+}

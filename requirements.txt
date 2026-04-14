@@ -1,0 +1,5 @@
+# Supported-path dependencies only.
+# This file is intentionally narrow and does not claim to support the archival pruning scripts.
+
+matplotlib>=3.8
+pytest>=8.0

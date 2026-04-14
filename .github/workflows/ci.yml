@@ -1,0 +1,28 @@
+name: Supported Path CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  supported-path:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install supported-path dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run smoke validation
+        run: python scripts/smoke_run.py
+
+      - name: Run supported-path tests
+        run: pytest -q tests/test_summary_pipeline.py

@@ -1,0 +1,541 @@
+\documentclass[conference]{IEEEtran}
+
+\usepackage[utf8]{inputenc}
+\usepackage{graphicx}
+% Tighten float spacing a little (IEEE-safe tweaks)
+\setlength{\textfloatsep}{8pt plus 1pt minus 2pt}
+\setlength{\floatsep}{6pt plus 1pt minus 2pt}
+\setlength{\intextsep}{8pt plus 1pt minus 2pt}
+\usepackage{booktabs}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{url}
+\usepackage{siunitx}
+\usepackage{algorithm} % for Algorithm floats
+\usepackage{float}
+
+\sisetup{detect-all}
+
+\title{Structured Pruning of Convolutional Networks:\\
+Local Hierarchical Clustering vs.\ Global Scoring under Accuracy Constraints}
+
+\author{%
+  \IEEEauthorblockN{Prof.\ Russel Pears, Sai Naga Chaithanya Aavula, Tarun Sadarla}
+  \IEEEauthorblockA{Department of Computer Science and Engineering, University of North Texas, Denton, Texas \\
+  Email: russel.pears@unt.edu, sainagachaithanyaaavula@my.unt.edu, tarunsadarla@my.unt.edu}
+}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+
+Structured pruning is a practical approach to compress convolutional neural networks (CNNs) for deployment under tight latency and memory budgets~\cite{li2017pruning,wen2016structured,molchanov2017pruning,hoefler2021sparsity}. However, naive pruning often degrades accuracy and can disproportionately harm certain classes. We study two constrained pruning paradigms for vision models: (i) a \emph{local} hierarchical clustering (Local HC) approach that prunes similar filters within each layer, and (ii) a \emph{global} scoring (Global) approach that ranks filters across the network using a combination of Taylor, HRank, and batch-normalization gamma (BN-$\gamma$) scores plus an economics-aware benefit metric. In both cases, the user specifies maximum allowable drops in overall and per-class accuracy, and the pruning algorithm enforces these guard rails on-line via step-wise and cumulative checks.
+
+We evaluate both paradigms on two backbones (a custom 5-layer CNN with batch normalization and VGG16-BN (hereafter VGG16)) and two binary classification tasks derived from CelebA and CIFAR-10 (hereafter CIFAR10). On CelebA, Global pruning achieves up to \SI{70}{\percent} parameter reduction and a \SI{1.28}{\times} latency speedup on the 5-layer CNN while keeping overall accuracy within \SI{2}{percentage~points} and per-class drops within \SI{6}{percentage~points} of the baseline. Local HC is more conservative, yielding \SIrange{30}{46}{\percent} parameter reduction and \SIrange{1.03}{1.04}{\times} speedup under the same guard rails, and sometimes slightly improving the accuracy of the harder class. On CIFAR10, where we relax the guard rails due to the smaller evaluation set, Global pruning still stays well inside the limits and reaches up to \SI{2.05}{\times} speedup. We also quantify guard-rail budget usage and the amortized return on investment (ROI) of pruning overhead, and show a clear trade-off: Global scoring with floors and guard rails delivers higher compression and compute savings at the cost of greater algorithmic and engineering complexity, while Local HC pruning is simpler and safer but leaves substantial redundancy in the network.
+
+
+\end{abstract}
+
+\section{Introduction}
+
+Deep convolutional networks are widely deployed in latency- and memory-constrained settings such as mobile devices and edge accelerators. Structured pruning---removing channels, filters, or entire blocks---is a standard method to reduce computational cost while preserving accuracy. In practice, however, aggressive pruning can produce unpredictable accuracy degradation and class-specific failures, which are unacceptable in many real-world applications.
+
+We therefore study how to prune convolutional networks \emph{under explicit accuracy guard rails}. A practitioner specifies tolerances on overall and per-class accuracy as allowable drops in percentage points relative to a pre-trained baseline. The pruning algorithm must respect these constraints on-line: each proposed structural change (e.g., removing a group of filters) is only committed if the pruned model remains within the specified error budget.
+
+We compare two complementary pruning paradigms:
+\begin{itemize}
+  \item \textbf{Local HC pruning.} We employ a layer-local clustering design that clusters filters within each layer based on similarity and iteratively merges or removes redundant filters. Decisions are local to a layer or block and never directly compare filters across distant layers. Guard rails are enforced by testing candidate merges and rolling back changes that violate constraints.
+  \item \textbf{Global scoring pruning.} Building on recent pruning literature, we compute Global importance scores for filters by fusing Taylor-based saliency, HRank-style activations, and BN-$\gamma$ magnitudes. We then prune filters from a single Global ranking. The Global shortlist is further passed through an economics-aware \emph{benefit} metric that accounts for expected reductions in multiply-accumulates (MACs) and parameters, subject to hard floors on surviving channels per block. Guard rails are enforced both per-chunk and cumulatively along the pruning trajectory, with rollback when tests fail.
+\end{itemize}
+
+Both approaches are implemented in a unified PyTorch framework with shared infrastructure: caching of convolutional shapes and scores, explicit handling of dynamic \texttt{ChannelGate} modules, safe rollback of model structure and state, and careful control over evaluation functions (including optional \texttt{torch.compile}). This engineering work is necessary to make long multi-round pruning runs (up to 75 rounds) robust on real hardware.
+
+We instantiate the study on two vision architectures and two binary classification tasks. The first architecture is a custom 5-layer CNN with batch normalization (5-CNN) designed for CelebA face attribute classification; the second is the standard VGG16 network. The first dataset is a binary male/female classification task constructed from CelebA~\cite{liu2015celebA}, with a large evaluation set of roughly 19k images and natural class imbalance. The second dataset is a binary task derived from CIFAR-10~\cite{krizhevsky2009learning} (hereafter CIFAR10) by grouping the most frequent classes, with a smaller evaluation set of roughly 2k images. Because evaluation set size affects the stability of accuracy estimates, we apply stricter guard rails on CelebA ($\pm 2$ percentage points overall, $\pm 6$ per class) and relaxed guard rails on CIFAR10 ($\pm 3$ overall, $\pm 9$ per class).
+
+Our main contributions are:
+\begin{itemize}
+  \item A comparison of two structured pruning paradigms—Local HC and Global scoring with economics-aware selection—within a common guard-rail framework that constrains overall and per-class accuracy~\cite{hoefler2021sparsity};
+  \item A detailed engineering design that makes Global pruning robust over long runs (floors, soft locks, cache management, shape probing, rollback) together with working code for both approaches;
+  \item Six canonical experiments: Local vs Global on two backbones for CelebA, plus Global-only runs on both backbones for CIFAR10, showing that Global pruning achieves substantially higher parameter and MAC reductions at similar overall accuracy cost, while Local HC pruning is simpler and more conservative, sometimes improving the harder class;
+  \item Derived metrics for guard-rail budget usage and economic ROI that connect pruning to deployment constraints;
+  \item A quantitative and qualitative comparison of when the extra complexity of Global pruning is justified and when Local HC remains an attractive baseline.
+\end{itemize}
+
+The rest of the paper is organized as follows. Section~\ref{sec:related} reviews related work on structured pruning and constrained compression. Section~\ref{sec:methodology} describes the datasets, architectures, and guard rails. Section~\ref{sec:algorithms} presents the pruning algorithms in pseudo-code form. Section~\ref{sec:experimental-setup} details the experimental setup. Section~\ref{sec:results} reports empirical results, Section~\ref{sec:discussion} discusses insights and trade-offs, Section~\ref{sec:limitations} outlines limitations and future work, and Section~\ref{sec:conclusion} concludes.
+
+
+
+\section{Related Work}
+\label{sec:related}
+
+Early work on network pruning focused on unstructured weight pruning based on magnitude, which yields sparse matrices but offers limited practical speedups on commodity hardware~\cite{lecun1990obd,hassibi1993obs}. Structured pruning methods instead remove channels, filters, or blocks, which directly reduce MACs and can be exploited by standard libraries~\cite{li2017pruning,wen2016structured,hoefler2021sparsity}.
+
+
+Taylor-based pruning estimates the importance of channels or filters using first-order approximations of the loss with respect to activations or weights~\cite{molchanov2017pruning}. HRank-style methods evaluate channel importance via the rank or energy of feature maps~\cite{lin2020hrank}, while BN-$\gamma$ pruning uses the scale parameters of batch normalization layers as a surrogate for channel importance~\cite{liu2017slimming,ye2018rethinkingnorm}.
+Several recent works combine multiple saliency signals and introduce constraints on layer-wise sparsity or resource budgets~\cite{liu2019rethinking,hoefler2021sparsity}.
+
+
+Hierarchical clustering and other similarity-based methods prune by grouping filters within a layer and merging or discarding redundant clusters. These methods naturally respect local structure but may miss global trade-offs across layers. In contrast, global ranking methods score filters across the whole network and rely on constraints (e.g., per-layer floors) to avoid catastrophic degradation. Our work lies at this intersection: we explicitly compare a layer-local HC method to a Global scoring method, both under explicit accuracy guard rails and with strong engineering emphasis.
+
+\section{Methodology}
+\label{sec:methodology}
+
+\subsection{Datasets and Accuracy Guard Rails}
+
+We study two binary classification tasks derived from standard vision datasets.
+
+\textbf{CelebA (male/female).} We use CelebA~\cite{liu2015celebA} to predict the \emph{male} attribute. The data pipeline builds three disjoint splits: a training set of 10{,}000 images, a prune reference set of 6{,}000 images for computing pruning scores, and a large evaluation set of 19{,}867 images with natural class proportions (approximately 57\% vs.\ 43\%). All images are resized to $224\times 224$ and normalized with ImageNet statistics.
+
+Given this large evaluation set, we adopt \emph{strict} guard rails for CelebA:
+\begin{itemize}
+  \item Overall accuracy drop $\leq 2$ percentage points (pp) relative to the baseline.
+  \item Per-class accuracy drop $\leq 6$~pp for each class.
+\end{itemize}
+
+\textbf{CIFAR10 (binary).} To probe a different regime, we derive a binary task from CIFAR10~\cite{krizhevsky2009learning} by merging the two most populous classes. We again form three splits, but the evaluation set is smaller (around 2{,}000 images) and class-balanced by construction. The training and prune reference splits use similar sizes to CelebA (10k and 6k), and images are resized to $224\times 224$ to match the CNN and VGG16 backbones.
+
+Because the evaluation set is smaller and accuracy estimates are noisier, we use \emph{relaxed} guard rails for CIFAR10:
+\begin{itemize}
+  \item Overall accuracy drop $\leq 3$~pp.
+  \item Per-class accuracy drop $\leq 9$~pp.
+\end{itemize}
+
+These limits define the error budgets that the pruning algorithms must respect throughout their trajectories.
+
+\subsection{Architectures and Hard Floors}
+
+We consider two convolutional backbones.
+
+\textbf{5-layer CNN with batch normalization.} 
+The first backbone is a custom 5-layer CNN with batch normalization after each convolution.
+
+\textbf{VGG16.} 
+The second backbone is VGG16 with batch normalization~\cite{simonyan2015very,ioffe2015batchnorm}, adapted to binary classification by replacing the final classifier.
+
+For both backbones we define \emph{hard floors} on surviving channels per block. Floors specify the minimum number of channels allowed after pruning in each block and correspond to different pruning-aggressiveness settings. In our canonical experiments we use a single floor scheme (S2) for both the Local HC and Global approaches, chosen from a systematic sweep over candidate configurations. These floors bound the maximum achievable channel sparsity per block and act as safety constraints independent of accuracy.
+
+
+\subsection{Guard Rail Mechanism}
+
+Both pruning approaches share the same conceptual guard rail mechanism. Let $A_{\text{base}}$ be baseline overall accuracy and $A_{c,\text{base}}$ baseline accuracy for class $c \in \{0,1\}$. After each proposed structural change (e.g., pruning a chunk of filters), we run a quick evaluation on a held-out subset and compute new accuracies $A$ and $A_c$.
+
+For each dataset we define maximum allowed drops $\Delta_{\text{overall}}^{\max}$ and $\Delta_{\text{class}}^{\max}$ and enforce:
+\begin{align}
+  A_{\text{base}} - A &\leq \Delta_{\text{overall}}^{\max}, \\
+  A_{c,\text{base}} - A_c &\leq \Delta_{\text{class}}^{\max} \quad \text{for } c \in \{0,1\}.
+\end{align}
+
+In the Global approach we further distinguish per-step and cumulative drops, maintaining running estimates of cumulative degradation. The configuration includes \texttt{step\_acc\_max}, \texttt{cum\_acc\_max}, \texttt{step\_class\_rel\_max}, and \texttt{cum\_class\_rel\_max}, which bound step-wise and cumulative changes in overall and per-class accuracy. When a proposed change violates any bound, we roll back the change and temporarily lock the corresponding filters or layers. In the Local HC method guard rails are applied at the level of candidate merges within a block, with cumulative tracking but fewer explicit budget parameters. Both methods use the same evaluation pipeline, ensuring consistent guard-rail enforcement.
+
+\subsection{Notation and Shorthands}
+
+For brevity, we use the following shorthands:
+\begin{itemize}
+  \item \textbf{5-CNN}: custom 5-layer CNN with batch normalization,
+  \item \textbf{VGG16}: VGG16-BN backbone,
+  \item \textbf{Local HC}: local hierarchical clustering pruning approach,
+  \item \textbf{Global}: Global scoring pruning approach,
+  \item \textbf{CIFAR10}: binary task derived from CIFAR10.
+\end{itemize}
+
+\subsection{Local Hierarchical Clustering Pruning}
+
+The Local HC approach operates independently within each convolutional block. For a given block, we represent outgoing filters as points in a feature space (e.g., weight vectors or summary statistics of activations) and perform hierarchical clustering to build a dendrogram~\cite{murtagh2012hierarchical}. Pruning then iteratively merges clusters or removes filters deemed redundant with respect to their cluster centroids.
+
+At each candidate merge or removal, we modify the network structure (updating subsequent layers or an intermediate \texttt{ChannelGate} module that masks pruned channels) and evaluate the pruned model on the evaluation set. If guard rails are violated, we roll back the change and mark the pair or filter as ineligible for further merges. This continues until no safe merges remain or hard floors are reached.
+
+Because all decisions are local to a block or layer, the method tends to produce smooth, layer-wise sparsity patterns and naturally respects architectural structure. However, it does not explicitly compare the relative importance of filters across blocks and can therefore under-utilize the Global accuracy budget.
+
+\subsection{Global Scoring and Benefit-Aware Pruning}
+
+The Global approach maintains a single pool of candidate filters across all prunable layers. For each filter we compute several importance signals inspired by prior pruning methods~\cite{molchanov2017pruning,lin2020hrank,liu2017slimming,ye2018rethinkingnorm}:
+
+\begin{itemize}
+  \item a Taylor saliency score based on gradients of the loss with respect to activations,
+  \item an HRank-style score based on the energy or rank of feature maps,
+  \item a BN-$\gamma$ score given by the magnitude of the batch-normalization scale parameter.
+\end{itemize}
+We normalize and fuse these into a single Global importance score per filter. At each Global pruning round we:
+\begin{enumerate}
+  \item \textbf{Score stage:} evaluate scores for all active filters and form a Global ranking;
+  \item \textbf{Shortlist stage:} select a fraction of the lowest-scoring filters as a shortlist;
+  \item \textbf{Benefit stage:} for each shortlisted filter, estimate an economics-aware \emph{benefit} that captures expected MAC and parameter reduction if the filter is removed, subject to block-wise floors;
+  \item \textbf{Selection and chunking:} choose a set of filters that maximizes benefit under the round’s Global budget, then partition them into small chunks (e.g., size 2--4) to be proposed sequentially;
+  \item \textbf{Guarded pruning:} for each chunk, perform structural surgery (including resizing \texttt{ChannelGate} masks and adjusting downstream weights), run a quick accuracy evaluation, and accept or roll back the chunk according to the guard rails;
+  \item \textbf{Soft locks and floors:} when a block hits its hard floor or repeatedly violates guard rails, apply soft locks to deprioritize further pruning attempts in that block.
+\end{enumerate}
+
+This procedure repeats for a fixed number of rounds (e.g., 75) or until no safe pruning opportunities remain. To make it efficient, we cache convolutional output shapes and reuse score computations whenever possible, invalidating caches only when structural changes affect shapes. We also carefully manage evaluation functions and optionally use \texttt{torch.compile} to accelerate repeated forward passes.
+
+
+\section{Algorithms}
+\label{sec:algorithms}
+
+To make the pruning procedures more concrete, we summarize both approaches as pseudo-code. We emphasize high-level control flow and guard rails enforcement; implementation details such as \texttt{ChannelGate} manipulation, shape caching, and rollback snapshots follow directly from the code.
+
+\subsection{Local Hierarchical Clustering Pruning}
+
+Algorithm~\ref{alg:local-hc} sketches the Local HC pruning procedure that operates within layers.
+
+\subsection{Global Scoring and Benefit-Aware Pruning}
+
+Algorithm~\ref{alg:global} summarizes the Global scoring method shared between CelebA and CIFAR10; the two datasets differ only in guard rail thresholds and in the choice of prune reference loader.
+
+\section{Experimental Setup}
+\label{sec:experimental-setup}
+
+In this section we describe the training procedure used to obtain baseline models, the pruning protocols for the Local HC and Global approaches, the evaluation metrics, and the hardware environment.
+
+\subsection{Training Protocol and Baselines}
+
+For each combination of backbone and dataset we first train a baseline model from scratch and then keep its weights fixed during pruning. All reported accuracy drops are measured relative to these baselines.
+
+We train using standard stochastic gradient descent with momentum and weight decay, following common practice for CNNs and VGG-style networks. For both datasets we use mini-batches of size 64 for training and 512 for evaluation, as reflected in the experiment configuration. Training continues until validation accuracy on the evaluation split plateaus, at which point we save the model checkpoint as the pruning baseline.
+
+On CelebA we train both the 5-layer CNN and VGG16 on the 10k training split, using the 19{,}867-image evaluation split for validation and later for guard rail checks. On CIFAR10 we similarly train both backbones on 10k training images and treat the 2k evaluation split as both validation and pruning-time evaluation set. We do not perform any fine-tuning after pruning; all post-pruning accuracies are measured without additional retraining.
+
+\subsection{Pruning Runs and Canonical Experiments}
+
+We define a set of \emph{canonical} pruning experiments that form the basis of our comparison. These experiments cover both approaches, both architectures, and both datasets:
+\begin{itemize}
+  \item Local HC + 5-CNN + CelebA (floors S2),
+  \item Local HC + VGG16 + CelebA (floors S2),
+  \item Global + 5-CNN + CelebA (floors S2),
+  \item Global + VGG16 + CelebA (floors S2),
+  \item Global + 5-CNN + CIFAR10 (floors S2, relaxed guard rails),
+  \item Global + VGG16 + CIFAR10 (floors S2, relaxed guard rails).
+\end{itemize}
+Each experiment is run for up to 75 pruning rounds, with micro-chunk sizes in the range of 2--4 filters per proposal for the Global method and individual cluster merges in the Local HC method. For each canonical run we record detailed JSON and CSV summaries containing baseline and final metrics, layer-wise compression, timing information, and guard rail parameters. These summaries are then aggregated into a single master summary CSV (denoted \texttt{experiment\_summary.csv} in our code), which we use to generate the tables and figures in Section~\ref{sec:results}.
+
+We also conduct additional exploratory runs with alternative floor schemes, including more conservative floors such as S5 and more aggressive variants than S2, to study the impact of floors on compression and stability.
+
+\subsection{Metrics}
+
+We report the following metrics for each experiment:
+\begin{itemize}
+  \item \textbf{Overall accuracy} before and after pruning, measured on the full evaluation split for the dataset.
+  \item \textbf{Per-class accuracy} for each class, before and after pruning, and the corresponding drops in percentage points (pp).
+  \item \textbf{Parameter counts} before and after pruning, including both convolutional and fully connected layers, and the total percentage of parameters pruned.
+  \item \textbf{Convolutional MACs per image}, estimated per forward pass by summing the multiply-accumulate operations across all convolutional layers, and the ratio of MACs after vs.\ before pruning.
+  \item \textbf{Latency per image}, measured in milliseconds per sample by timing batched forward passes on the GPU at evaluation batch size, and the resulting speedup factor.
+  \item \textbf{Pruning overhead}, captured by the total wall-clock time of the pruning run and, for some analyses, decomposed into scoring, benefit evaluation, and post-pruning evaluation cost.
+  \item \textbf{Guard rail budget usage}, which summarizes how much of the allowed accuracy budget each run actually spends. Let $\Delta_{\max}^{\text{overall}}(D)$ and $\Delta_{\max}^{\text{class}}(D)$ denote the dataset-specific limits on overall and per-class drops, and let $A_{\text{final}}$ and $A_{c,\text{final}}$ denote final accuracies. We define
+  \begin{align}
+    B_{\text{overall}} &= \frac{A_{\text{base}} - A_{\text{final}}}{\Delta_{\max}^{\text{overall}}(D)}, \\
+    B_{\text{class}} &= \max_{c \in \{0,1\}} \frac{A_{c,\text{base}} - A_{c,\text{final}}}{\Delta_{\max}^{\text{class}}(D)}.
+  \end{align}
+  For CelebA we have $\Delta_{\max}^{\text{overall}} = 2$~pp and $\Delta_{\max}^{\text{class}} = 6$~pp, and for CIFAR10 we use $3$~pp and $9$~pp respectively.
+  \item \textbf{Economic return on investment (ROI)} of pruning, based on how quickly the one-time pruning overhead is amortized by faster inference. Let $T_{\text{eval}}^{\text{before}}$ and $T_{\text{eval}}^{\text{after}}$ denote the wall-clock time to evaluate the full validation split once before and after pruning, and let $T_{\text{opt}}$ denote the total optimization overhead for the pruning run. The time saved per evaluation pass is
+  \begin{equation}
+    \Delta T_{\text{eval}} = T_{\text{eval}}^{\text{before}} - T_{\text{eval}}^{\text{after}},
+  \end{equation}
+  and the break-even number of evaluation passes $N_{\text{BE}}$ and images $I_{\text{BE}}$ are
+  \begin{align}
+    N_{\text{BE}} &= \frac{T_{\text{opt}}}{\Delta T_{\text{eval}}}, \\
+    I_{\text{BE}} &= N_{\text{BE}} \cdot N_{\text{eval}},
+  \end{align}
+  where $N_{\text{eval}}$ is the size of the evaluation split (19{,}867 for CelebA, 2{,}000 for CIFAR10). For Local HC runs the measured pruning overhead is negligible compared to evaluation time, so ROI is effectively immediate; we report explicit break-even numbers only for the Global runs.
+\end{itemize}
+
+All metrics are computed using the same evaluation pipeline for both approaches to ensure comparability. Where applicable we report mean values over multiple evaluation passes; however, because each canonical run is deterministic given its configuration, we primarily report single-run results.
+
+\subsection{Hardware and Implementation Details}
+
+All experiments are run on Google Colab using NVIDIA A100 GPUs with 40~GB of device memory. For some Global VGG16 runs we use the high-RAM runtime option to avoid out-of-memory errors during the most expensive scoring phases. Data loading uses PyTorch \texttt{DataLoader} with two worker processes and \texttt{pin\_memory} enabled.
+
+Our implementation is based on PyTorch, with optional use of \texttt{torch.compile} for accelerating repeated evaluation passes in the Global method. To prevent issues related to compilation and dynamic module changes, we carefully control when and how compiled functions are created and avoid switching between compiled and eager modes mid-run without re-instantiation. The complete pruning codebase, including Local HC and Global approaches and summary-generation utilities, is organized such that changing the backbone or dataset requires only a small number of configuration toggles.
+
+\section{Results}
+\label{sec:results}
+
+In this section we present the empirical results for the six canonical pruning experiments. We first summarize the overall accuracy and compression trade-offs across all runs, then quantify guard rail budget usage and economic ROI, and finally delve into architecture- and dataset-specific observations.
+
+\subsection{Overall Comparison Across Six Experiments}
+
+Table~\ref{tab:master-comparison} (generated from the master summary CSV) reports baseline and final accuracies, per-class drops, parameter reduction, convolutional MAC ratios, and latency speedups for all six canonical runs. In all cases the guard rails are respected: on CelebA the overall accuracy drop stays below 2~pp and the maximum per-class drop below 6~pp; on CIFAR10 the overall drop remains below 3~pp and the per-class drops below 9~pp.
+
+At a high level, the Global scoring approach consistently achieves higher compression and larger speedups than the Local HC approach under the same guard rails. On the 5-CNN with CelebA, Global pruning removes approximately 70\% of parameters and reduces convolutional MACs to about 61\% of the baseline, yielding a $1.28\times$ latency speedup, while the Local HC method removes roughly 46\% of parameters, reduces convolutional MACs to about 85\% of the baseline, and achieves a more modest $1.04\times$ speedup. On VGG16 with CelebA, Global pruning removes about 46\% of parameters compared to about 30\% for Local HC, with MAC ratios of 0.72 vs.\ 0.75 and speedups of $1.21\times$ vs.\ $1.03\times$.
+
+On CIFAR10, where only the Global method is evaluated, we observe that even relatively modest parameter reductions (5--8\%) can translate into substantial latency gains when pruning is focused on high-MAC layers: the 5-CNN backbone achieves a $2.05\times$ speedup with a MAC ratio of 0.70, while VGG16 achieves a $1.52\times$ speedup with a MAC ratio of 0.68, all within the relaxed guard rails.
+
+\begin{table*}[t]
+  \centering
+  \caption{Summary of canonical pruning experiments. For each approach, backbone, and dataset we report baseline and post-pruning accuracies, overall and worst per-class accuracy drops, parameter compression, convolutional MAC ratio, and end-to-end latency speedup. All numbers are derived from the master summary CSV (\texttt{experiment\_summary.csv}).}
+  \label{tab:master-comparison}
+  \scriptsize
+  \setlength{\tabcolsep}{3pt}%
+  \resizebox{\textwidth}{!}{%
+  \begin{tabular}{lllrrrrrrrr}
+    \toprule
+    Approach & Backbone & Dataset &
+    Acc.\ before [\%] & Acc.\ after [\%] &
+    $\Delta$ overall [pp] & $\Delta$ max class [pp] &
+    Params pruned [\%] & Conv MAC ratio & Latency speedup \\
+    \midrule
+    Local HC & 5-CNN  & CelebA  & 94.15 & 92.41 & 1.74 & 5.43 & 46.03 & 0.85 & 1.04 \\
+    Local HC & VGG16  & CelebA  & 97.93 & 96.45 & 1.48 & 2.43 & 30.49 & 0.75 & 1.03 \\
+    Global   & 5-CNN  & CelebA  & 94.15 & 92.15 & 1.99 & 4.20 & 70.11 & 0.61 & 1.28 \\
+    Global   & VGG16  & CelebA  & 97.93 & 95.94 & 1.99 & 2.15 & 45.62 & 0.72 & 1.21 \\
+    Global   & 5-CNN  & CIFAR10 & 91.45 & 90.25 & 1.20 & 2.70 &  7.89 & 0.70 & 2.05 \\
+    Global   & VGG16  & CIFAR10 & 97.95 & 95.35 & 2.60 & 2.80 &  5.16 & 0.68 & 1.52 \\
+    \bottomrule
+  \end{tabular}%
+  }
+\end{table*}
+
+Figure~\ref{fig:overall-acc} shows baseline vs.\ final overall accuracy for each run, while Fig.~\ref{fig:per-class-delta} highlights the per-class accuracy changes across all six experiments. Figures~\ref{fig:params-vs-speedup} and~\ref{fig:mac-vs-speedup} plot the relationship between parameter pruning, MAC ratios, and latency speedup.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\columnwidth]{figures/fig_overall_acc.png}
+  \caption{Overall accuracy before vs.\ after pruning for the six canonical experiments. All runs satisfy their respective accuracy guard rails.}
+  \label{fig:overall-acc}
+\end{figure}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\columnwidth]{figures/fig_per_class_delta_all.png}
+  \caption{Per-class accuracy changes for the six canonical experiments. Bars show drops in percentage points (pp) for class~0 and class~1.}
+  \label{fig:per-class-delta}
+\end{figure}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\columnwidth]{figures/fig_params_vs_speedup.png}
+  \caption{Parameter pruning vs.\ latency speedup across all six canonical experiments. Global pruning on the 5-CNN (CelebA) achieves the highest compression, while CIFAR10 5-CNN exhibits the largest speedup despite modest parameter reduction.}
+  \label{fig:params-vs-speedup}
+\end{figure}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\columnwidth]{figures/fig_mac_ratio_vs_speedup.png}
+  \caption{Convolutional MAC ratio vs.\ latency speedup. Points illustrate that targeting high-MAC layers can yield substantial speedups even when overall parameter reduction is limited.}
+  \label{fig:mac-vs-speedup}
+\end{figure}
+
+\subsection{Guard Rail Budget Usage}
+
+Table~\ref{tab:budget-usage} summarizes the fraction of the available accuracy budget used by each canonical run, in terms of both overall accuracy and the worst per-class accuracy. Values are expressed as percentages of the dataset-specific budgets.
+
+\begin{table}[t]
+  \centering
+  \caption{Guard rail budget usage for each canonical experiment. ``Overall budget used'' and ``Class budget used'' are percentages of the allowed drops (2 pp overall and 6 pp per class for CelebA; 3 pp and 9 pp for CIFAR10).}
+  \label{tab:budget-usage}
+  \scriptsize
+  \setlength{\tabcolsep}{2pt}%
+  \resizebox{\columnwidth}{!}{%
+  \begin{tabular}{lcccc}
+    \toprule
+    Experiment & Overall drop & Overall budget & Max class & Class budget \\
+               & [pp]         & used [\%]      & drop [pp] & used [\%]    \\
+    \midrule
+    Local HC 5-CNN CelebA   & 1.74 & 86.8 & 5.43 & 90.6 \\
+    Local HC VGG16 CelebA   & 1.48 & 74.0 & 2.43 & 40.5 \\
+    Global   5-CNN CelebA   & 1.99 & 99.7 & 4.20 & 70.0 \\
+    Global   VGG16 CelebA   & 1.99 & 99.4 & 2.15 & 35.8 \\
+    Global   5-CNN CIFAR10  & 1.20 & 40.0 & 2.70 & 30.0 \\
+    Global   VGG16 CIFAR10  & 2.60 & 86.7 & 2.80 & 31.1 \\
+    \bottomrule
+  \end{tabular}%
+  }
+\end{table}
+
+On CelebA, the Global runs almost fully exhaust the 2~pp overall budget ($\approx 99.4$--$99.7\%$), while the Local HC runs consume only about 74--87\% of that budget. For per-class accuracy, the Local HC 5-CNN run uses about 91\% of the 6~pp per-class budget---it pushes the harder class close to the limit---whereas the Global 5-CNN uses about 70\% of the per-class budget and the VGG16 runs use only 36--41\%. On CIFAR10, both Global runs stay well within the relaxed budgets, using only 30--31\% of the per-class budget and 40--87\% of the overall budget, indicating headroom for more aggressive pruning under the current thresholds.
+
+\subsection{CelebA: 5-CNN Backbone}
+
+On the 5-CNN with CelebA, the contrast between Local HC and Global pruning is most pronounced. With the shared S2 floors, the Local HC method reduces total parameters by about 46\% and convolutional MACs by roughly 15\% (MAC ratio 0.85), resulting in a $1.04\times$ latency speedup. Overall accuracy drops by 1.74~pp (about 87\% of the allowed overall budget), and per-class drops remain within the 6~pp limit. Notably, class~0 (the majority class) experiences a drop of approximately 5.4~pp, while class~1 sees an improvement of about 3.3~pp, indicating a rebalancing effect that favors the harder class and uses around 91\% of the per-class budget.
+
+The Global scoring method, under the same S2 floors, is significantly more aggressive. It removes roughly 70\% of parameters and reduces convolutional MACs to about 61\% of the baseline, yielding a $1.28\times$ latency speedup. The overall accuracy drop is 1.99~pp, essentially saturating the 2~pp budget ($\sim 99.7\%$ of the allowed drop), while per-class drops (about 4.2~pp for class~0 and a 1~pp improvement for class~1) use about 70\% of the per-class budget. This behavior illustrates that the Global method tends to spend the overall budget fully, trading margin on the easier class for deeper compression and compute savings, but without violating guard rails.
+
+
+\subsection{CelebA: VGG16 Backbone}
+
+On VGG16 with CelebA, both approaches behave more conservatively. With the same S2 floors, the Local HC method removes about 30\% of parameters and reduces convolutional MACs to approximately 75\% of the baseline (MAC ratio 0.75), achieving a $1.03\times$ latency speedup. Overall accuracy drops by 1.48~pp (about 74\% of the overall budget), and per-class drops are small (around 2.4~pp for class~0 and 0.2~pp for class~1), using roughly 40\% of the per-class budget and suggesting that the method prunes away some redundancy while largely preserving the classifier's balance.
+
+The Global method, again with S2 floors, removes about 46\% of parameters and reduces convolutional MACs to roughly 72\% of the baseline (MAC ratio 0.72), yielding a $1.21\times$ speedup. The overall accuracy drop is again close to 2~pp (about 99.4\% of the budget), and per-class drops are around 2.1~pp and 1.8~pp for the two classes (36\% of the per-class budget). Compared to the small CNN, VGG16 still appears less over-parameterized under these guard rails: even with more aggressive pruning, Global cannot match the $\sim 70\%$ parameter reduction achieved on the 5-CNN without saturating the accuracy budget. Nonetheless, Global pruning offers a clear advantage over Local HC pruning in terms of compute savings.
+
+
+\subsection{CIFAR10: 5-CNN and VGG16}
+
+For CIFAR10 we evaluate only the Global method, using the same S2 floor scheme as on CelebA but relaxed guard rails ($\pm 3$~pp overall, $\pm 9$~pp per class) due to the smaller evaluation set. Interestingly, the Global method does not actually saturate these relaxed limits. On the 5-CNN backbone the overall accuracy drop is about 1.2~pp (40\% of the overall budget), with per-class changes of roughly $-0.3$~pp and $-2.7$~pp (30\% of the per-class budget). Parameter reduction is modest (about 8\%), but convolutional MACs drop to 70\% of the baseline and latency improves by $2.05\times$, indicating that pruning is focused on early, high-MAC layers.
+
+On VGG16 the overall accuracy drop is about 2.6~pp (about 87\% of the budget) and per-class drops are around 2.4--2.8~pp (31\% of the per-class budget), still within the relaxed guard rails. Parameter reduction is about 5\%, but convolutional MACs fall to roughly 68\% of the baseline and latency improves by $1.52\times$. Again, targeting high-MAC layers yields non-trivial speedups even when the total parameter count is only slightly reduced. These results suggest that, at least for CIFAR10, the current floors and chunk budgets are more conservative than necessary: the method stops pruning before exhausting the relaxed per-class budget, leaving room for future improvements.
+
+
+\subsection{Economic ROI: Optimization Overhead and Break-even Usage}
+
+We now examine the economic ROI of pruning by comparing one-time optimization overhead to the per-pass latency savings. Table~\ref{tab:roi} reports the pruning overhead, latency speedup, and break-even points for the four Global runs. For Local HC runs, the measured pruning overhead is negligible (on the order of minutes or less) and break-even is effectively immediate; we therefore omit them from the table and treat their ROI as dominated by accuracy and compression trade-offs rather than overhead.
+
+\begin{table}[t]
+  \centering
+  \caption{Economic ROI for Global pruning runs. ``Overhead'' is the one-time pruning cost in hours, ``Speedup'' is latency speedup after pruning, and ``Break-even'' is the number of full evaluation passes and equivalent number of evaluation images required to amortize the pruning overhead. $N_{\text{eval}}$ is 19{,}867 for CelebA and 2{,}000 for CIFAR10.}
+  \label{tab:roi}
+  \scriptsize
+  \setlength{\tabcolsep}{2pt}%
+  \resizebox{\columnwidth}{!}{%
+  \begin{tabular}{lcccc}
+    \toprule
+    Experiment & Speedup & Overhead & Break-even & Break-even \\
+               &         & [h]      & passes     & images [M] \\
+    \midrule
+    Global 5-CNN CelebA   & 1.28 & 2.30 & 446 & 8.86 \\
+    Global VGG16 CelebA   & 1.21 & 3.46 & 818 & 16.25 \\
+    Global 5-CNN CIFAR10  & 2.05 & 0.81 & 169 & 0.34 \\
+    Global VGG16 CIFAR10  & 1.52 & 2.52 & 658 & 1.32 \\
+    \bottomrule
+  \end{tabular}%
+  }
+\end{table}
+
+On CelebA, the Global 5-CNN run requires about 446 full evaluation passes (approximately 8.9 million evaluation-sized images) to amortize its $\sim 2.3$~hour pruning overhead, while the Global VGG16 run requires about 818 passes (roughly 16.3 million images). On CIFAR10, the break-even points are substantially lower in terms of images due to the much smaller evaluation set: roughly 169 passes (0.34 million images) for the Global 5-CNN and 658 passes (1.32 million images) for Global VGG16. These numbers show that Global pruning is particularly attractive for high-throughput or long-lived deployments, where the one-time overhead can be amortized over many inference runs, while Local HC pruning is essentially ``free'' to apply from an overhead perspective but yields smaller speedups.
+
+\section{Discussion}
+\label{sec:discussion}
+
+The experiments reveal several qualitative and quantitative differences between Local HC and Global pruning under accuracy guard rails.
+
+\subsection{Compression vs.\ Speed: MACs Matter More Than Parameters}
+
+Across all runs, parameter reduction, MAC reduction, and latency speedup do not align perfectly. For example, the Global 5-CNN on CelebA removes about 70\% of parameters and reaches a convolutional MAC ratio of 0.61, yet only achieves a $1.28\times$ latency speedup, whereas on CIFAR10 it prunes about 8\% of parameters with a MAC ratio of 0.70 but delivers a $2.05\times$ speedup. This shows that wall-clock latency depends not only on total parameters or MACs, but also on where computation happens (early vs.\ late layers), memory behavior, and library/kernel implementation. The Global method mitigates this by using benefit-aware selection that explicitly optimizes MAC savings and tends to focus on high-MAC layers, especially early convolutions; Local HC, which only reasons within layers and does not target MACs directly, spreads parameter cuts more uniformly and achieves smaller latency gains for the same accuracy budget. In practice, pruning methods should therefore be tuned primarily against measured latency, with parameter counts used as a secondary proxy, highlighting that practical speedups depend on implementation details in addition to sparsity~\cite{liu2019rethinking,hoefler2021sparsity}.
+
+\subsection{Guard Rails and Per-Class Behavior}
+
+Both methods respect the specified guard rails, but per-class results show that guard rails alone do not guarantee fairness across classes. On CelebA with the 5-CNN backbone, Local HC pruning reduces class~0 accuracy by about 5.4~pp while improving class~1 by about 3.3~pp, whereas Global pruning produces a smaller drop for class~0 and a smaller improvement for class~1; on CIFAR10, per-class changes are also asymmetric, though still within the relaxed limits. The budget-usage metrics in Table~\ref{tab:budget-usage} make this explicit: the guard rails primarily enforce \emph{stability} (caps on per-class drops), not fairness in the sense of preserving relative performance between classes. Practitioners who care about fairness may need additional objectives or constraints, for example penalizing changes in the gap between per-class accuracies or explicitly optimizing for balanced per-class performance alongside the existing guard rails.
+
+\subsection{Architecture Dependence and Redundancy}
+
+The amount of pruning possible under fixed guard rails depends strongly on the backbone architecture. 
+
+On CelebA, the custom 5-layer CNN tolerates aggressive pruning: Global scoring with S2 floors can remove roughly 70\% of parameters while staying within a 2~pp overall accuracy drop, whereas VGG16-BN on the same dataset is less redundant in this regime and Global pruning reaches about 46\% parameter reduction before saturating the accuracy budget. This suggests that Global pruning under guard rails can be used as a diagnostic for over-parameterization: large gaps between Local HC and Global compression on a given architecture (as for the 5-CNN, where Global reaches $\sim 70\%$ vs.\ $\sim 46\%$ for Local HC) indicate substantial untapped redundancy, while smaller gaps (as for VGG16, where Global reaches $\sim 46\%$ vs.\ $\sim 30\%$ for Local HC) indicate that the baseline model is closer to the minimum capacity required at the specified accuracy. The budget-usage metrics reinforce this view: on CelebA, both 5-CNN runs use a large fraction of the overall budget (about 87\% and 100\%), but the Global run converts that budget into much larger MAC and latency reductions than Local HC.
+
+
+
+\subsection{Local vs.\ Global: Personalities of the Algorithms}
+
+From an algorithmic perspective, Local HC pruning and Global scoring exhibit distinct ``personalities.'' Local HC tends to under-use the available overall accuracy budget (about 74--87\% on CelebA) and, on the 5-CNN backbone, comes close to exhausting the per-class budget for the hardest class (around 91\%); it stops when no more safe merges are available inside blocks, often before any guard rail is fully saturated in the VGG16 case. This makes Local HC a safe, predictable baseline, but leaves compression headroom unused. The Global method, by contrast, behaves like a budget-aware optimizer: on CelebA it deliberately spends roughly 99--100\% of the allowed overall budget while using only 36--70\% of the per-class budget, then relies on floors and soft locks to prevent further degradation; on CIFAR10 it still stays comfortably within the relaxed overall and per-class limits, reflecting the smaller evaluation set and the chosen S2 floor scheme. The price of this efficiency is higher algorithmic and engineering complexity: Global pruning requires careful handling of multi-signal scoring, benefit estimation, chunk scheduling, caching, rollback logic, and economic ROI (Table~\ref{tab:roi}). Where long-lived or high-throughput deployments justify this complexity, Global pruning offers clear advantages; in smaller or simpler deployments, Local HC remains an attractive and easier-to-maintain choice.
+
+
+
+\section{Limitations and Future Work}
+\label{sec:limitations}
+
+Our study has several limitations. First, we focus on binary classification tasks derived from CelebA and CIFAR10. These tasks are useful for highlighting per-class effects, but they do not cover multi-class settings where per-class guard rails would need to scale to more classes and potentially more complex fairness notions.
+
+Second, the CIFAR10 evaluation set is relatively small (around 2{,}000 images), which increases the variance of accuracy estimates and motivated our use of relaxed guard rails. While the Global method remains well within these limits, the small evaluation size makes it harder to draw fine-grained conclusions about per-class behavior. Future work should incorporate larger and more diverse evaluation sets to stress-test the guard-rail mechanism.
+
+Third, we consider only two architectures: a custom 5-layer CNN and VGG16. Modern deployments often use architectures such as ResNets, MobileNets, or vision transformers. Extending both pruning approaches and guard-rail logic to such models is a natural next step.
+
+Fourth, we do not explore post-pruning fine-tuning. Fine-tuning is known to partially recover accuracy after pruning and could interact with guard rails in interesting ways, for example by allowing more aggressive pruning followed by supervised recovery. Studying how Local HC and Global pruning behave when combined with structured fine-tuning under accuracy constraints is left for future work.
+
+Finally, our ROI analysis focuses on evaluation-time speedups. In real deployments, request patterns, batch sizes, and hardware utilization further influence the true economic benefit of pruning. Extending the ROI model to production traces and energy consumption would provide a more complete picture.
+
+\section{Conclusion}
+\label{sec:conclusion}
+
+We presented a comparative study of two structured pruning paradigms for convolutional networks under explicit accuracy guard rails. A Local hierarchical clustering (Local HC) method provides a simple, conservative baseline that yields moderate compression and sometimes beneficial rebalancing of classes, while a Global scoring method with economics-aware selection and strong engineering support can exploit the full accuracy budget to deliver substantially higher parameter and MAC reductions and larger latency gains. By introducing derived metrics for guard-rail budget usage and economic ROI, we connect pruning decisions more directly to deployment constraints.
+
+Our results on CelebA and CIFAR10, across a small 5-CNN and VGG16, show that both paradigms can respect strict constraints on overall and per-class accuracy, but with very different compression profiles and economic characteristics. We expect that the methodology and implementation developed in this work will be useful to practitioners who need to deploy pruned models under explicit accuracy and cost constraints and provide a foundation for future work on fairness-aware and deployment-aware pruning under guard rails.
+
+
+\clearpage 
+
+\begin{algorithm}[H]
+\footnotesize
+\caption{Local HC pruning under guard rails}
+\label{alg:local-hc}
+\emph{Input:} pretrained model $M$, evaluation loader $L_{\text{eval}}$, configuration $T$ (including layer order, floors, and guard parameters), device $d$.\\
+\emph{Output:} pruned model $M'$ that respects guard rails and hard floors.
+\begin{enumerate}
+  \item Insert \texttt{ChannelGate} modules after each prunable convolutional layer indicated in $T.\texttt{ALT\_ORDER}$ to enable channel-wise masking.
+  \item Build a forward-evaluation wrapper \texttt{FWD\_EVAL} (optionally compiled) that runs $M$ in evaluation mode on device $d$.
+  \item Run a baseline evaluation on $L_{\text{eval}}$ to obtain overall accuracy $A_{\text{base}}$ and per-class accuracies $A_{c,\text{base}}$ for $c \in \{0,1\}$. Initialize a trajectory log with this baseline.
+  \item Build an evaluation cache $(X_{\text{eval}}, y_{\text{eval}})$ by materializing a subset of the evaluation set on device $d$, and optionally construct:
+    \begin{itemize}
+      \item a BN calibration cache $X_{\text{bn}}$ for batch-normalization refresh,
+      \item an ``active'' subset of important examples via \texttt{pick\_active\_indices\_stratified}.
+    \end{itemize}
+  \item For each prunable layer $\ell$ in $T.\texttt{ALT\_ORDER}$:
+    \begin{enumerate}
+      \item Extract filter representations (e.g., normalized weight vectors or activation statistics) and build an \texttt{HCProximity} structure over filters in $\ell$, which maintains:
+        \begin{itemize}
+          \item a set of live filter indices,
+          \item a similarity heap over filter pairs,
+          \item cluster membership for merged filters.
+        \end{itemize}
+    \end{enumerate}
+  \item Initialize state variables: last accepted accuracy $A_{\text{last}} \leftarrow A_{\text{base}}$, per-class accuracies $A_{c,\text{last}} \leftarrow A_{c,\text{base}}$, rollback counters, and safety-brake statistics.
+  \item \textbf{Loop over candidate merges} while there exist layers and pairs that can be merged without violating hard floors:
+    \begin{enumerate}
+      \item Select a layer $\ell$ and pop the most similar filter pair $(i,j)$ from its \texttt{HCProximity} heap.
+      \item \textbf{Propose a merge:}
+        \begin{itemize}
+          \item Combine filters $i$ and $j$ according to the chosen linkage (e.g., average weights), or drop the less important filter and update the surviving filter.
+          \item Update \texttt{ChannelGate} masks, cluster memberships, and any downstream connectivity affected by the removal.
+        \end{itemize}
+      \item Optionally perform a light BN recalibration on $X_{\text{bn}}$ every \texttt{BN\_REFRESH\_EVERY\_MERGES} accepted merges or per-layer mini-batches.
+      \item Evaluate the modified model on a subset of $(X_{\text{eval}}, y_{\text{eval}})$ (or the active subset) using \texttt{FWD\_EVAL} to obtain new accuracies $A$ and $A_c$.
+      \item \textbf{Guard rail check:}
+        \begin{itemize}
+          \item Compute overall drop $\Delta A = A_{\text{base}} - A$ and per-class drops $\Delta A_c = A_{c,\text{base}} - A_c$.
+          \item If $\Delta A$ or any $\Delta A_c$ exceeds the Local thresholds (e.g., \texttt{ROLLBACK\_ACC\_DROP}, \texttt{PERCLASS\_DRIFT\_THRESH}, or the safety-brake thresholds), then:
+            \begin{enumerate}
+              \item \emph{Reject} the merge and rollback structural changes, optionally undoing several recent merges using incremental rollback.
+              \item Mark the pair (and possibly the layer) as ineligible for further merges if repeated violations occur.
+            \end{enumerate}
+          \item Otherwise:
+            \begin{enumerate}
+              \item \emph{Accept} the merge, update $A_{\text{last}} \leftarrow A$, $A_{c,\text{last}} \leftarrow A_c$, and append a new entry to the trajectory log.
+              \item Update per-layer statistics (channels, MACs) and the \texttt{HCProximity} structure for $\ell$.
+            \end{enumerate}
+        \end{itemize}
+      \item Periodically check a safety brake: if the cumulative accuracy drop or the number of merges since the last checkpoint exceeds configured limits, stop merging and move to the next layer or terminate.
+    \end{enumerate}
+  \item After no more safe merges are available or floors are reached in all layers, perform a final BN recalibration (if enabled) and run a full evaluation on $L_{\text{eval}}$ to obtain final metrics.
+  \item Assemble and save a summary containing baseline and final metrics, per-layer channel counts, and trajectory statistics.
+\end{enumerate}
+\end{algorithm}
+
+\begin{algorithm}[H]
+\footnotesize
+\caption{Global scoring and benefit-aware pruning under guard rails}
+\label{alg:global}
+\emph{Input:} pretrained model $M$, evaluation loader $L_{\text{eval}}$, prune reference loader $L_{\text{prune}}$, configuration $T$ (layer order, floors, scoring weights, guard parameters), device $d$.\\
+\emph{Output:} pruned model $M'$ and pruning trajectory satisfying guard rails and hard floors.
+\begin{enumerate}
+  \item Insert \texttt{ChannelGate} modules after each prunable convolution and build \texttt{layer\_specs} (conv, BN, pool paths) from $T.\texttt{ALT\_ORDER}$.
+  \item Initialize a \texttt{ChannelTracker} with channel counts and hard floors, and a \texttt{PruneReporter} for round-by-round logging.
+  \item Build an evaluation wrapper \texttt{FWD\_EVAL} for $M$ (optionally compiled), run a baseline evaluation on $L_{\text{eval}}$ to obtain $A_{\text{base}}$, $A_{c,\text{base}}$, baseline latency, and per-layer MAC/parameter statistics, and materialize an evaluation cache $(X_{\text{eval}}, y_{\text{eval}})$ with:
+    \begin{itemize}
+      \item an active subset $(X_{\text{active}}, y_{\text{active}})$ for fast guard checks;
+      \item a BN calibration cache $(X_{\text{bn}}, y_{\text{bn}})$.
+    \end{itemize}
+  \item Initialize Global state: last good model state, last accepted accuracies, cumulative guard budgets, chunk size and round pace, and soft-lock structures for layers/filters.
+  \item \textbf{For each Global pruning round} $r = 1, \dots, R_{\max}$:
+    \begin{enumerate}
+      \item If all layers are at their floors or guard budgets (cumulative overall and per-class drops) are exhausted, terminate.
+      \item \textbf{Score stage:} using $L_{\text{prune}}$ (or a subset of $X_{\text{eval}}$), compute per-filter Taylor, HRank, and BN-$\gamma$ scores; normalize each, fuse into a single importance score per filter, and apply Global min--max normalization across layers.
+      \item \textbf{Shortlist stage:} among filters that are not soft-locked and whose layers are above floors, form a shortlist consisting of the lowest-scoring fraction (e.g., bottom 25\%), optionally restricted to a whitelist of layers.
+      \item \textbf{Benefit stage:} for each shortlisted filter, compute an economics-aware benefit estimating MAC and parameter savings if the filter is removed, using cached shapes and MAC formulas, and enforce head coupling by maintaining a minimum input dimension for the first linear layer.
+      \item \textbf{Selection and chunking:} given the Global budget for round $r$, select a subset of shortlisted filters that maximizes total benefit under floor constraints enforced by \texttt{ChannelTracker}; partition selected filters into chunks of size \texttt{CHUNK\_SIZE} (e.g., 2--4) and record the intended picks in the reporter.
+      \item \textbf{Guarded pruning for each chunk:}
+        \begin{itemize}
+          \item Create a \texttt{RollbackSnapshot} (state dict, channel counts, trajectory length, $(r,k)$).
+          \item Apply structural surgery for all filters in the chunk (prune convolution and BN parameters, resize \texttt{ChannelGate} masks and affected downstream layers, update \texttt{ChannelTracker} and \texttt{PruneReporter}).
+          \item Optionally perform BN recalibration on $(X_{\text{bn}}, y_{\text{bn}})$ after a configured number of accepted chunks.
+          \item Run a fast evaluation on $(X_{\text{active}}, y_{\text{active}})$ with \texttt{FWD\_EVAL} to obtain new accuracies $A$, $A_c$; update step-wise and cumulative drops.
+          \item If any step-wise drop exceeds \texttt{step\_acc\_max} or \texttt{step\_class\_rel\_max}, or cumulative drops exceed \texttt{cum\_acc\_max} or \texttt{cum\_class\_rel\_max}, rollback from the snapshot, resynchronize channels and \texttt{ChannelGate} masks, and soft-lock the associated layers/filters; otherwise accept the chunk, update last accepted accuracies and budgets, and append to the trajectory.
+        \end{itemize}
+      \item At the end of round $r$, log per-layer before/after channel counts and cumulative picks, and optionally adjust chunk size or round pace for the next round.
+    \end{enumerate}
+  \item After all rounds, perform a final BN recalibration on $(X_{\text{bn}}, y_{\text{bn}})$, run a full evaluation on $L_{\text{eval}}$ to obtain final metrics, and compute Global compression statistics, layer-wise channel changes, timing breakdowns, and latency speedups for a structured CSV summary.
+\end{enumerate}
+\end{algorithm}
+
+
+\clearpage 
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+
+\end{document}
