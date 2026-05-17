@@ -1,34 +1,169 @@
-# Feature Map Pruning
-Structured CNN pruning under explicit overall and per-class accuracy guard rails, with deployment-aware evaluation across parameter reduction, convolutional MACs, latency, and pruning overhead.
+# Structured CNN Pruning Under Guard Rails
 
-## Why This Project Matters
-This repo is research-grade MLE work focused on a practical model optimization question: how much structured pruning can you extract from CNNs before you violate explicit accuracy budgets. The value is not just pruning itself, but the evaluation discipline around it: overall and per-class guard rails, parameter/MAC/latency tradeoffs, and an explicit deployment-aware view of whether pruning complexity is justified.
+A research-grade structured CNN pruning project that compares local hierarchical clustering and global filter scoring under explicit overall and per-class accuracy guard rails, with a supported reporting path for canonical metrics and figures.
 
-## Key Results
-The supported results below are generated through the reporting path in this repo and reconciled to the final report-level canonical values for the six publication runs. The surfaced table is [`results/experiment_summary.csv`](results/experiment_summary.csv).
+## Tech Stack Snapshot
 
-| Canonical run | Main outcome |
-| --- | --- |
-| Global 5-CNN on CelebA | `70.1%` total parameter reduction with `1.28x` latency speedup, while staying within the CelebA guard rails (`1.99 pp` overall drop, `4.20 pp` max per-class drop). |
-| Global 5-CNN on CIFAR10 | Best latency result in the tracked runs: `2.05x` speedup with `1.20 pp` overall drop and `2.70 pp` max per-class drop. |
-| Global VGG16-BN on CelebA | `1.21x` latency speedup with `45.6%` parameter reduction and `0.72` conv MAC ratio, still within the CelebA guard rails. |
-| Local HC on CelebA | More conservative than Global: `30.5%` to `46.0%` parameter reduction and about `1.03x` to `1.04x` latency speedup across the two CelebA runs. |
-| Overall pattern | In the tracked canonical outputs, Global pruning uses more of the available accuracy budget and delivers larger compression/speed gains; Local HC is simpler and safer but leaves more redundancy in the model. |
+- **ML / Research:** Python, PyTorch, torchvision
+- **Reporting / Evaluation:** CSV, JSON, Matplotlib
+- **Verification / Engineering:** pytest, GitHub Actions
 
-## What Is In This Repo
-- [`scripts/`](scripts/): supported reporting-path entrypoints for rebuilding the canonical CSV, regenerating figures, and running a smoke check.
-- [`src/reporting/`](src/reporting/): reporting-path package location; intentionally minimal in this stage.
-- [`results/`](results/): tracked canonical JSON summaries plus the supported generated summary CSV.
-- [`assets/figures/`](assets/figures/): supported figure outputs regenerated from the CSV.
-- [`docs/academic_archive/`](docs/academic_archive/): archived report, LaTeX source, and historical submission-era materials.
-- [`final_run_scripts/`](final_run_scripts/): original large pruning scripts kept for orientation and research traceability; not the supported execution surface.
-- [`.github/workflows/ci.yml`](.github/workflows/ci.yml): lightweight CI that exercises the supported reporting path.
+## Why This Project Exists
 
-## Supported Path
-This is the supported reproducibility path for the repo in its current state.
-The same path is exercised in [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
+Structured pruning is only useful in practice if compression gains do not hide unacceptable accuracy regressions or class-specific failures. This project studies that tradeoff directly: how much structured pruning can be applied to CNN backbones before explicit overall and per-class accuracy budgets are violated.
 
-Install:
+The project also addresses a second engineering problem that matters in portfolios and real ML workflows: turning a large, experiment-heavy research artifact into a narrower, inspectable, reproducible surface. In this repository, that supported surface is the reporting pipeline that rebuilds canonical summaries and figures from tracked artifacts.
+
+## What This Project Builds
+
+This repository includes:
+
+- archival PyTorch pruning workflows for **Local HC** and **Global scoring** approaches
+- canonical experiment artifacts for six publication runs
+- a supported reporting pipeline that rebuilds `results/experiment_summary.csv`
+- figure generation for public-facing experiment summaries
+- smoke tests and pytest coverage for the supported reporting path
+- lightweight GitHub Actions CI for the supported path
+
+This repository does **not** currently claim:
+
+- full rerun reproducibility for the original expensive pruning experiments
+- a production deployment or hosted service
+- a clean supported execution surface for the large Colab-export pruning scripts
+
+## Architecture / Workflow
+
+```mermaid
+flowchart LR
+    A["Public datasets and trained baselines<br/>CelebA / binary CIFAR10 tasks"] --> B["Archival pruning workflows<br/>Local HC / Global scoring"]
+    B --> C["Tracked canonical summaries<br/>results/canonical_summaries/*.json"]
+    C --> D["Canonical summary builder<br/>scripts/build_canonical_summary.py"]
+    D --> E["results/experiment_summary.csv"]
+    E --> F["Figure generator<br/>scripts/make_figures.py"]
+    E --> G["Smoke test and pytest checks"]
+    F --> H["assets/figures/*.png"]
+    E --> I["README surfaced metrics"]
+    H --> I
+```
+
+## Key Features
+
+- Compares **Local HC** and **Global scoring** pruning under explicit guard rails.
+- Tracks **overall accuracy**, **per-class accuracy**, **parameter reduction**, **conv MAC ratio**, **latency speedup**, and **pruning overhead**.
+- Preserves six canonical experiment runs in a single consolidated summary table.
+- Reconciles README-facing canonical metrics to archived final report values where tracked JSON compression fields differ.
+- Generates reusable figure artifacts directly from the canonical CSV.
+- Includes smoke validation and CI for the supported reporting workflow.
+
+## Technical Implementation
+
+### Core Components
+
+- [`final_run_scripts/`](final_run_scripts/): archival experiment code for the original pruning workflows
+- [`scripts/build_canonical_summary.py`](scripts/build_canonical_summary.py): builds the supported canonical CSV from tracked JSON summaries
+- [`scripts/make_figures.py`](scripts/make_figures.py): generates figure PNGs from the canonical CSV
+- [`scripts/smoke_run.py`](scripts/smoke_run.py): validates the supported path end to end in a temporary directory
+- [`tests/test_summary_pipeline.py`](tests/test_summary_pipeline.py): checks CSV schema, archived-report field agreement, and figure generation
+- [`.github/workflows/ci.yml`](.github/workflows/ci.yml): installs supported dependencies and runs smoke plus pytest
+
+### Execution Flow
+
+1. Read tracked summary JSON files from [`results/canonical_summaries/`](results/canonical_summaries/).
+2. Infer experiment metadata and extract baseline/final metrics, compression data, and timing fields.
+3. Override the seven README-facing canonical metrics with archived report values for the six publication runs where needed.
+4. Write the supported master table to [`results/experiment_summary.csv`](results/experiment_summary.csv).
+5. Generate the public figures under [`assets/figures/`](assets/figures/).
+6. Verify the path with smoke and pytest in CI.
+
+### Outputs / Artifacts
+
+- [`results/experiment_summary.csv`](results/experiment_summary.csv): canonical six-run summary table
+- [`assets/figures/fig_overall_acc.png`](assets/figures/fig_overall_acc.png)
+- [`assets/figures/fig_params_vs_speedup.png`](assets/figures/fig_params_vs_speedup.png)
+- [`assets/figures/fig_mac_ratio_vs_speedup.png`](assets/figures/fig_mac_ratio_vs_speedup.png)
+- [`assets/figures/fig_per_class_delta_all.png`](assets/figures/fig_per_class_delta_all.png)
+
+### Verification Hooks
+
+- `python scripts/smoke_run.py`
+- `pytest -q tests/test_summary_pipeline.py`
+- GitHub Actions job in [`.github/workflows/ci.yml`](.github/workflows/ci.yml)
+
+## Data / Inputs / Assumptions
+
+- The archived research workflow uses **CelebA** and a **binary task derived from CIFAR10**.
+- The archived report states:
+  - CelebA uses a `10,000` image training split, a `6,000` image prune-reference split, and a `19,867` image evaluation split.
+  - CIFAR10 uses comparable train/prune-reference sizes and an evaluation split of about `2,000` images.
+- Inputs are image classification tasks resized to `224 x 224` and evaluated on binary labels.
+- Raw datasets and trained checkpoints are **not** committed in the supported path.
+- Users who rerun archival experiments must obtain CelebA and CIFAR10 from their official sources and comply with the respective dataset terms.
+- The supported reporting workflow runs entirely from tracked repository artifacts under [`results/canonical_summaries/`](results/canonical_summaries/); it does not require downloading the original datasets.
+- Post-pruning metrics are measured **without fine-tuning after pruning**, per the archived report.
+
+## Methodology / Approach
+
+### Local HC Pruning
+
+- Operates within a layer or block rather than ranking filters globally.
+- Uses similarity-driven hierarchical clustering to merge or remove redundant filters.
+- Applies accuracy checks after candidate structural changes and rolls back invalid changes.
+
+### Global Scoring Pruning
+
+- Builds a global candidate pool across prunable layers.
+- Uses fused filter scores derived from **Taylor saliency**, **HRank-style activations**, and **BN-gamma magnitudes**.
+- Applies an economics-aware benefit stage so pruning decisions reflect expected MAC and parameter savings.
+- Uses hard channel floors, per-step and cumulative guard checks, and rollback/soft-lock behavior to avoid collapse.
+
+### Guard Rails and Metrics
+
+- **CelebA guard rails:** `2 pp` overall accuracy drop, `6 pp` per-class drop
+- **CIFAR10 guard rails:** `3 pp` overall accuracy drop, `9 pp` per-class drop
+- Canonical metrics include:
+  - overall accuracy before/after
+  - worst per-class drop
+  - parameter reduction
+  - conv MAC ratio
+  - latency speedup
+  - pruning overhead / evaluation timing
+
+## Evaluation / Results
+
+The supported summary table in [`results/experiment_summary.csv`](results/experiment_summary.csv) contains six canonical runs.
+
+| Approach | Backbone | Dataset | Overall Drop | Max Class Drop | Params Pruned | Conv MAC Ratio | Latency Speedup |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Local HC | 5-CNN | CelebA | 1.74 pp | 5.43 pp | 46.03% | 0.85 | 1.04x |
+| Local HC | VGG16-BN | CelebA | 1.48 pp | 2.43 pp | 30.49% | 0.75 | 1.03x |
+| Global | 5-CNN | CelebA | 1.99 pp | 4.20 pp | 70.11% | 0.61 | 1.28x |
+| Global | VGG16-BN | CelebA | 1.99 pp | 2.15 pp | 45.62% | 0.72 | 1.21x |
+| Global | 5-CNN | CIFAR10 | 1.20 pp | 2.70 pp | 7.89% | 0.70 | 2.05x |
+| Global | VGG16-BN | CIFAR10 | 2.60 pp | 2.80 pp | 5.16% | 0.68 | 1.52x |
+
+What these results show:
+
+- **Global pruning** is consistently more aggressive than Local HC under the same guard rails.
+- On **CelebA 5-CNN**, Global pruning gets the strongest compression result: `70.11%` parameters pruned with `1.28x` latency speedup.
+- On **CIFAR10 5-CNN**, the best speedup is `2.05x`, even though total parameter reduction is modest, which shows the value of targeting high-MAC layers.
+- **Local HC** is more conservative and simpler, but it leaves more redundancy in the model.
+
+## Demo / Screenshots / Example Outputs
+
+The repository includes generated figure artifacts for the supported path.
+
+| Output | Preview |
+|---|---|
+| Overall accuracy before vs after pruning | ![Overall accuracy](assets/figures/fig_overall_acc.png) |
+| Params pruned vs latency speedup | ![Params vs speedup](assets/figures/fig_params_vs_speedup.png) |
+| Conv MAC ratio vs latency speedup | ![MAC ratio vs speedup](assets/figures/fig_mac_ratio_vs_speedup.png) |
+| Per-class accuracy change | ![Per-class delta](assets/figures/fig_per_class_delta_all.png) |
+
+## Reproducibility / Quickstart
+
+### Supported Path
+
+This is the supported path for the repository in its current state. It rebuilds the canonical CSV and figures from tracked summaries; it does **not** rerun the original pruning experiments from scratch.
 
 ```bash
 python3 -m venv .venv
@@ -48,101 +183,134 @@ Generate the figures:
 python scripts/make_figures.py --input-csv results/experiment_summary.csv --output-dir assets/figures
 ```
 
-Run the smoke validation path:
+Run the smoke validation:
 
 ```bash
 python scripts/smoke_run.py
 ```
 
-Run the reporting-path tests:
+Run the tests:
 
 ```bash
 pytest -q tests/test_summary_pipeline.py
 ```
 
-Artifact flow:
+Expected supported-path outputs:
 
-```mermaid
-flowchart LR
-    A["results/canonical_summaries/*.json"] --> B["results/experiment_summary.csv"]
-    B --> C["assets/figures/*.png"]
-    B --> D["README surfaced metrics"]
-    C --> D
-```
+- a six-row [`results/experiment_summary.csv`](results/experiment_summary.csv)
+- four PNG figures under [`assets/figures/`](assets/figures/)
+- smoke output ending with `Supported reporting path smoke check passed.`
 
-## Method Overview
-- **Local HC pruning**: a layer-local hierarchical clustering approach that merges or removes redundant filters within a block, with pruning decisions gated by accuracy checks.
-- **Global scoring pruning**: a global filter-ranking approach that compares candidates across the network and pushes harder on compression while using floors and rollback logic to avoid collapse.
-- **Accuracy guard rails**: pruning is evaluated against explicit overall and per-class accuracy budgets rather than accuracy alone.
-- **Evaluation metrics**: the tracked artifacts include overall accuracy, per-class accuracy deltas, parameter reduction, conv MAC ratio, latency speedup, and pruning-overhead fields that support ROI-style analysis.
+### Environment Notes
 
-For the canonical runs reflected here, the archived report context uses stricter guard rails on CelebA (`2 pp` overall, `6 pp` per class) and relaxed guard rails on CIFAR10 (`3 pp` overall, `9 pp` per class).
+- No `.env` file is required for the supported reporting path.
+- The original pruning workflows in [`final_run_scripts/`](final_run_scripts/) are archival and should not be treated as the supported reproducibility surface.
 
-## Results And Figures
-The supported figures below are generated from [`results/experiment_summary.csv`](results/experiment_summary.csv).
+## Repository Structure
 
-![Overall accuracy before vs after pruning](assets/figures/fig_overall_acc.png)
-Overall accuracy is preserved tightly across the six canonical runs; the main differences show up in how much of the guard-rail budget each method spends.
-
-![Params pruned vs latency speedup](assets/figures/fig_params_vs_speedup.png)
-Global runs push farther on the compression/speed frontier, especially on the 5-CNN backbone.
-
-![Conv MAC ratio vs latency speedup](assets/figures/fig_mac_ratio_vs_speedup.png)
-Lower conv MAC ratio generally tracks better latency speedup, but not perfectly; this is why the repo keeps both compute and measured latency metrics.
-
-![Per-class accuracy change](assets/figures/fig_per_class_delta_all.png)
-Per-class deltas make the guard-rail story visible: preserving aggregate accuracy is not enough if one class degrades disproportionately.
-
-## Repo Structure
 ```text
-featuremap_pruning/
-├── scripts/
-├── src/reporting/
-├── tests/
+structured-cnn-pruning-guardrails/
+├── assets/
+│   └── figures/
+├── docs/
+│   ├── academic_archive/
+│   └── internal_review/
+├── final_run_scripts/
 ├── results/
-├── assets/figures/
-├── docs/academic_archive/
-├── docs/internal_review/
-└── final_run_scripts/
+│   ├── canonical_summaries/
+│   └── experiment_summary.csv
+├── scripts/
+├── src/
+│   └── reporting/
+├── tests/
+├── hard_floor_settings.csv
+├── requirements.txt
+└── README.md
 ```
 
-Important files:
-- [`results/experiment_summary.csv`](results/experiment_summary.csv): supported summary table for the canonical runs.
-- [`scripts/build_canonical_summary.py`](scripts/build_canonical_summary.py): canonical summary builder for the supported reporting path.
-- [`scripts/make_figures.py`](scripts/make_figures.py): figure generator for the supported reporting path.
-- [`.github/workflows/ci.yml`](.github/workflows/ci.yml): lightweight CI for the supported path.
+## What I Personally Built / Ownership
 
-## Supported Vs Archival
-**Supported**
-- Installing the reporting-path dependencies.
-- Rebuilding [`results/experiment_summary.csv`](results/experiment_summary.csv) from tracked JSON summaries with report-level canonical metric reconciliation for the six publication runs.
-- Regenerating the figures in [`assets/figures/`](assets/figures/).
-- Validating that path with [`scripts/smoke_run.py`](scripts/smoke_run.py) and [`tests/test_summary_pipeline.py`](tests/test_summary_pipeline.py).
+This repository is based on an academic directed-study research project. The public repo is intentionally framed around the current supported artifact and the visible repository contents rather than unsupported claims about the exact collaboration split behind every historical file.
 
-**Archival only**
-- [`final_run_scripts/`](final_run_scripts/) and the original monolithic pruning code.
-- [`docs/academic_archive/`](docs/academic_archive/) materials.
-- Archived legacy summary-generation scripts in [`docs/academic_archive/legacy_summary_scripts/`](docs/academic_archive/legacy_summary_scripts/) that are preserved for traceability but are no longer the supported path.
+The repository visibly demonstrates work on:
 
-**Internal review**
-- Portfolio-process notes, validation notes, and polish-stage reviews now live under [`docs/internal_review/`](docs/internal_review/). They are kept for curation traceability but are not part of the recruiter-facing repo surface.
+- the pruning workflows and experiment artifacts included under [`final_run_scripts/`](final_run_scripts/) and [`results/`](results/)
+- the supported reporting path in [`scripts/`](scripts/)
+- the validation checks in [`tests/`](tests/) and [`.github/workflows/ci.yml`](.github/workflows/ci.yml)
+- the figure generation and recruiter-facing result surfacing in [`assets/figures/`](assets/figures/) and this README
 
-**Intentionally not promised**
-- Full rerun of the expensive pruning experiments from scratch.
-- A clean supported path through the large Colab-export pruning scripts.
-- Full modularization of the pruning framework at this stage.
+It includes:
 
-## Limitations
-- The raw pruning scripts are still monolithic and Colab-export-heavy; they are preserved for research traceability, not as the supported interface.
-- The supported path focuses on reporting/results regeneration, not on rerunning all original training and pruning jobs.
-- The tracked JSON summaries do not fully match the final publication-level compression metrics for all six canonical runs. The supported CSV therefore reconciles those README-facing canonical metrics to the archived final report / LaTeX table rather than exposing mixed values.
+- preserving and organizing the structured-pruning experiment artifacts and final report materials
+- creating a supported reporting path that rebuilds the canonical summary CSV and figures from tracked artifacts
+- reconciling public README-facing metrics to the final archived report values
+- adding smoke validation, pytest coverage, and GitHub Actions CI for the supported path
+- restructuring the repository so supported, archival, and internal-review materials are clearly separated
+- documenting the methodology, results, tradeoffs, and limitations in a recruiter-readable README
 
-## Why This Is Relevant For MLE Roles
-This repo shows more than “trained a model.” It shows model optimization under explicit constraints, evaluation rigor beyond top-line accuracy, deployment-aware tradeoff analysis, and the engineering step of turning a research artifact into a supported, inspectable workflow. That maps directly to MLE work where model quality, latency, and operational credibility all matter at once.
 
-## Academic Archive
-Archived background materials remain available in [`docs/academic_archive/`](docs/academic_archive/), including:
-- [`docs/academic_archive/csce_5934_final_report.pdf`](docs/academic_archive/csce_5934_final_report.pdf)
-- [`docs/academic_archive/final_report_ieee_format.tex`](docs/academic_archive/final_report_ieee_format.tex)
+Scope boundaries:
 
-They provide useful research context, but they are not the main entry path for this repo.
+- CelebA and CIFAR10 are public datasets and are not redistributed in this repository.
+- The archived pruning scripts and academic report materials are preserved as research history, not presented as a production deployment.
+- The supported execution surface is the reporting and validation workflow, not a full rerun of all original pruning experiments.
+
+## Design Decisions and Tradeoffs
+
+| Decision | Why | Tradeoff / Alternative |
+|---|---|---|
+| Keep a narrow supported path around reporting artifacts | Makes the repo runnable and inspectable without promising full experiment reruns | Does not expose end-to-end pruning reruns as the public execution surface |
+| Reconcile canonical CSV metrics to archived report values | Keeps recruiter-facing metrics aligned with the final report table | Adds explicit override logic because some tracked JSON compression fields differ |
+| Preserve `final_run_scripts/` as archival code | Keeps the strongest research/engineering substance visible | The public repo still contains large monolithic Colab-export scripts |
+| Evaluate with overall and per-class guard rails | Better reflects real deployment risk than top-line accuracy alone | Adds more complexity to pruning logic and result interpretation |
+| Track params, MACs, latency, and overhead together | Connects model compression to practical deployment tradeoffs | Requires a broader evaluation surface than accuracy-only reporting |
+
+## Limitations / Honest Scope
+
+- This repository does **not** verify a production deployment, hosted API, or real-user adoption.
+- The supported path is **reporting-first**. It regenerates canonical summaries and figures from tracked artifacts rather than rerunning expensive pruning jobs.
+- The original pruning code is still monolithic and Colab-export-heavy.
+- The repository does not currently ship Docker packaging, a model-serving layer, or a cleaned modular pruning framework.
+- Some tracked JSON-local compression metrics differ from the archived final report for three CelebA runs, so the supported CSV deliberately reconciles the final public numbers.
+
+This project demonstrates structured pruning research, evaluation rigor, and artifact-to-report reproducibility work. It does **not** claim full production MLOps coverage.
+
+## Future Improvements
+
+- Extract smaller reusable modules from the archival pruning scripts.
+- Add a compact architecture or pruning-control-flow diagram for the archival execution path.
+- Add one lightweight reproducible mini-run or synthetic smoke configuration for the pruning code itself.
+- Move research configuration artifacts into a clearer config/module layout.
+- Expand validation around row ordering, artifact integrity, and figure-content checks.
+
+## Skills Demonstrated
+
+### AI / ML
+
+- structured pruning
+- CNN / VGG model optimization
+- guard-rail-aware evaluation
+- latency / MAC / parameter tradeoff analysis
+- class-aware accuracy analysis
+
+### Research / Evaluation
+
+- controlled canonical experiment comparison
+- metric reconciliation and result surfacing
+- offline evaluation design
+- report-to-artifact consistency checks
+
+### Engineering / Systems
+
+- Python scripting for artifact pipelines
+- reproducible reporting workflows
+- smoke testing and pytest coverage
+- GitHub Actions CI
+- repository curation and supported-vs-archival boundary design
+
+### Product / Communication
+
+- public-facing technical documentation
+- honest scope definition
+- recruiter-friendly result summarization
+- interview-ready articulation of tradeoffs and limitations
